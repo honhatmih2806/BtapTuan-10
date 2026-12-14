@@ -1,18 +1,25 @@
 package vn.iotstar.services;
 
-import io.jsonwebtoken.Claims;
-import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.io.Decoders;
-import io.jsonwebtoken.security.Keys;
+import com.nimbusds.jose.JOSEException;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.JWSSigner;
+import com.nimbusds.jose.JWSVerifier;
+import com.nimbusds.jose.crypto.MACSigner;
+import com.nimbusds.jose.crypto.MACVerifier;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.stereotype.Service;
+import vn.iotstar.exceptions.InvalidTokenException;
 
-import javax.crypto.SecretKey;
+import java.text.ParseException;
+import java.util.Base64;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.function.Function;
+import java.util.UUID;
 
 @Service
 public class JwtService {
@@ -23,13 +30,11 @@ public class JwtService {
     @Value("${security.jwt.expiration-time}")
     private long jwtExpiration;
 
-    public String extractUsername(String token) {
-        return extractClaim(token, Claims::getSubject);
-    }
+    @Value("${security.jwt.refresh-expiration-time}")
+    private long refreshExpiration;
 
-    public <T> T extractClaim(String token, Function<Claims, T> claimsResolver) {
-        final Claims claims = extractAllClaims(token);
-        return claimsResolver.apply(claims);
+    public String extractUsername(String token) {
+        return parseAndVerifyClaims(token).getSubject();
     }
 
     public String generateToken(UserDetails userDetails) {
@@ -40,8 +45,16 @@ public class JwtService {
         return buildToken(extraClaims, userDetails, jwtExpiration);
     }
 
+    public String generateRefreshToken(UserDetails userDetails) {
+        return buildToken(Map.of("type", "refresh"), userDetails, refreshExpiration);
+    }
+
     public long getExpirationTime() {
         return jwtExpiration;
+    }
+
+    public long getRefreshExpirationTime() {
+        return refreshExpiration;
     }
 
     private String buildToken(
@@ -49,38 +62,66 @@ public class JwtService {
             UserDetails userDetails,
             long expiration
     ) {
-        return Jwts.builder()
-                .claims(extraClaims)
-                .subject(userDetails.getUsername())
-                .issuedAt(new Date(System.currentTimeMillis()))
-                .expiration(new Date(System.currentTimeMillis() + expiration))
-                .signWith(getSignInKey(), Jwts.SIG.HS256)
-                .compact();
+        try {
+            Date now = new Date();
+            Date expiryDate = new Date(now.getTime() + expiration);
+
+            JWTClaimsSet.Builder claimsBuilder = new JWTClaimsSet.Builder()
+                    .jwtID(UUID.randomUUID().toString())
+                    .subject(userDetails.getUsername())
+                    .issueTime(now)
+                    .expirationTime(expiryDate);
+
+            if (extraClaims != null) {
+                extraClaims.forEach(claimsBuilder::claim);
+            }
+
+            SignedJWT signedJWT = new SignedJWT(
+                    new JWSHeader(JWSAlgorithm.HS256),
+                    claimsBuilder.build()
+            );
+
+            JWSSigner signer = new MACSigner(getSigningKeyBytes());
+            signedJWT.sign(signer);
+            return signedJWT.serialize();
+        } catch (JOSEException e) {
+            throw new IllegalStateException("Cannot sign JWT with Nimbus", e);
+        }
     }
 
     public boolean isTokenValid(String token, UserDetails userDetails) {
-        final String username = extractUsername(token);
-        return (username.equals(userDetails.getUsername())) && !isTokenExpired(token);
+        JWTClaimsSet claims = parseAndVerifyClaims(token);
+        String username = claims.getSubject();
+        Date expiration = claims.getExpirationTime();
+        return username != null
+                && username.equals(userDetails.getUsername())
+                && expiration != null
+                && !expiration.before(new Date());
     }
 
-    private boolean isTokenExpired(String token) {
-        return extractExpiration(token).before(new Date());
+    public boolean isTokenExpired(String token) {
+        Date expiration = parseAndVerifyClaims(token).getExpirationTime();
+        return expiration == null || expiration.before(new Date());
     }
 
-    private Date extractExpiration(String token) {
-        return extractClaim(token, Claims::getExpiration);
+    private JWTClaimsSet parseAndVerifyClaims(String token) {
+        try {
+            SignedJWT signedJWT = SignedJWT.parse(token);
+            JWSVerifier verifier = new MACVerifier(getSigningKeyBytes());
+            if (!signedJWT.verify(verifier)) {
+                throw new InvalidTokenException("The JWT signature is invalid");
+            }
+            JWTClaimsSet claims = signedJWT.getJWTClaimsSet();
+            if (claims.getExpirationTime() == null || claims.getExpirationTime().before(new Date())) {
+                throw new InvalidTokenException("The JWT token has expired");
+            }
+            return claims;
+        } catch (ParseException | JOSEException e) {
+            throw new InvalidTokenException("The JWT token is invalid", e);
+        }
     }
 
-    private Claims extractAllClaims(String token) {
-        return Jwts.parser()
-                .verifyWith(getSignInKey())
-                .build()
-                .parseSignedClaims(token)
-                .getPayload();
-    }
-
-    private SecretKey getSignInKey() {
-        byte[] keyBytes = Decoders.BASE64.decode(secretKey);
-        return Keys.hmacShaKeyFor(keyBytes);
+    private byte[] getSigningKeyBytes() {
+        return Base64.getDecoder().decode(secretKey);
     }
 }

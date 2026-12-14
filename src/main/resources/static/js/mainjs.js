@@ -1,11 +1,10 @@
 $(document).ready(function () {
-    // Neu dang o trang /user/profile thi goi API /users/me va /users/ kem Bearer token
-    if (window.location.pathname.indexOf('/user/profile') !== -1) {
-        if (!localStorage.token) {
-            window.location.href = '/login';
-            return;
-        }
+    function renderTokenPreview() {
+        $('#accessTokenPreview').text(localStorage.token || '');
+        $('#refreshTokenPreview').text(localStorage.refreshToken || '');
+    }
 
+    function loadProfileAndUsers() {
         $.ajax({
             type: 'GET',
             url: '/users/me',
@@ -24,7 +23,7 @@ $(document).ready(function () {
                 }
             },
             error: function (e) {
-                $('#feedback').html('<div class="alert alert-danger">Phien dang nhap het han hoac khong hop le: ' + (e.responseText || '') + '</div>');
+                $('#feedback').html('<div class="alert alert-danger">Phien dang nhap het han hoac da bi thu hoi (revoked): ' + (e.responseText || '') + '</div>');
                 localStorage.clear();
                 setTimeout(function () {
                     window.location.href = '/login';
@@ -55,10 +54,56 @@ $(document).ready(function () {
         });
     }
 
-    // Ham dang xuat
+    // Neu dang o trang /user/profile thi goi API /users/me va /users/ kem Bearer token
+    if (window.location.pathname.indexOf('/user/profile') !== -1) {
+        if (!localStorage.token) {
+            window.location.href = '/login';
+            return;
+        }
+        renderTokenPreview();
+        loadProfileAndUsers();
+    }
+
+    // Ham Refresh Token
+    $('#RefreshToken').click(function () {
+        if (!localStorage.refreshToken) {
+            alert('Khong co Refresh Token!');
+            return;
+        }
+        $.ajax({
+            type: 'POST',
+            url: '/auth/refresh-token',
+            dataType: 'json',
+            contentType: 'application/json; charset=utf-8',
+            data: JSON.stringify({ refreshToken: localStorage.refreshToken }),
+            success: function (data) {
+                localStorage.token = data.token;
+                localStorage.refreshToken = data.refreshToken;
+                renderTokenPreview();
+                $('#feedback').html('<div class="alert alert-success">Refresh Token thanh cong! Token cu da bi thu hoi (revoked) trong DB.</div>');
+                loadProfileAndUsers();
+            },
+            error: function (e) {
+                $('#feedback').html('<div class="alert alert-danger">Refresh Token that bai: ' + (e.responseText || '') + '</div>');
+            }
+        });
+    });
+
+    // Ham Revoke Token & Dang xuat
     $('#Logout').click(function () {
-        localStorage.clear();
-        window.location.href = '/login';
+        $.ajax({
+            type: 'POST',
+            url: '/auth/revoke',
+            beforeSend: function (xhr) {
+                if (localStorage.token) {
+                    xhr.setRequestHeader('Authorization', 'Bearer ' + localStorage.token);
+                }
+            },
+            complete: function () {
+                localStorage.clear();
+                window.location.href = '/login';
+            }
+        });
     });
 
     // Ham Login
@@ -78,6 +123,7 @@ $(document).ready(function () {
             data: basicInfo,
             success: function (data) {
                 localStorage.token = data.token;
+                localStorage.refreshToken = data.refreshToken;
                 window.location.href = '/user/profile';
             },
             error: function () {

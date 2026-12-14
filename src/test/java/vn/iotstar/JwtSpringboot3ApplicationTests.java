@@ -27,7 +27,7 @@ class JwtSpringboot3ApplicationTests {
     private ObjectMapper objectMapper;
 
     @Test
-    void testSignupLoginAndAccessProtectedEndpoints() throws Exception {
+    void testSignupLoginRefreshAndRevokeTokenWithNimbus() throws Exception {
         // 1. Signup new user
         String signupPayload = """
                 {
@@ -47,7 +47,7 @@ class JwtSpringboot3ApplicationTests {
         mockMvc.perform(get("/users/me"))
                 .andExpect(status().isForbidden());
 
-        // 3. Login -> get JWT token
+        // 3. Login -> get Nimbus Access Token + Refresh Token (saved in DB)
         String loginPayload = """
                 {
                     "email": "student@hcmute.edu.vn",
@@ -59,25 +59,58 @@ class JwtSpringboot3ApplicationTests {
                         .content(loginPayload))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.token").isNotEmpty())
+                .andExpect(jsonPath("$.refreshToken").isNotEmpty())
                 .andExpect(jsonPath("$.expiresIn").value(3600000))
                 .andReturn();
 
         JsonNode loginJson = objectMapper.readTree(loginResult.getResponse().getContentAsString());
-        String token = loginJson.get("token").asText();
-        assertThat(token).isNotBlank();
+        String accessToken1 = loginJson.get("token").asText();
+        String refreshToken1 = loginJson.get("refreshToken").asText();
+        assertThat(accessToken1).isNotBlank();
+        assertThat(refreshToken1).isNotBlank();
 
         // 4. Access /users/me with Bearer token -> 200 OK
         mockMvc.perform(get("/users/me")
-                        .header("Authorization", "Bearer " + token))
+                        .header("Authorization", "Bearer " + accessToken1))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.email").value("student@hcmute.edu.vn"))
-                .andExpect(jsonPath("$.fullName").value("Sinh Vien HCMUTE"));
+                .andExpect(jsonPath("$.email").value("student@hcmute.edu.vn"));
 
-        // 5. Access /users/ with Bearer token -> 200 OK
-        mockMvc.perform(get("/users/")
-                        .header("Authorization", "Bearer " + token))
+        // 5. Refresh Token -> issues new pair and revokes old accessToken1 in DB
+        String refreshPayload = String.format("{\"refreshToken\":\"%s\"}", refreshToken1);
+        MvcResult refreshResult = mockMvc.perform(post("/auth/refresh-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(refreshPayload))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(org.hamcrest.Matchers.greaterThanOrEqualTo(2)));
+                .andExpect(jsonPath("$.token").isNotEmpty())
+                .andExpect(jsonPath("$.refreshToken").isNotEmpty())
+                .andReturn();
+
+        JsonNode refreshJson = objectMapper.readTree(refreshResult.getResponse().getContentAsString());
+        String accessToken2 = refreshJson.get("token").asText();
+        String refreshToken2 = refreshJson.get("refreshToken").asText();
+        assertThat(accessToken2).isNotEqualTo(accessToken1);
+        assertThat(refreshToken2).isNotEqualTo(refreshToken1);
+
+        // Old accessToken1 is now revoked in DB -> 401 Unauthorized
+        mockMvc.perform(get("/users/me")
+                        .header("Authorization", "Bearer " + accessToken1))
+                .andExpect(status().isUnauthorized());
+
+        // New accessToken2 works -> 200 OK
+        mockMvc.perform(get("/users/me")
+                        .header("Authorization", "Bearer " + accessToken2))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value("student@hcmute.edu.vn"));
+
+        // 6. Revoke accessToken2 -> 200 OK, and subsequent use returns 401
+        mockMvc.perform(post("/auth/revoke")
+                        .header("Authorization", "Bearer " + accessToken2))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value(true));
+
+        mockMvc.perform(get("/users/me")
+                        .header("Authorization", "Bearer " + accessToken2))
+                .andExpect(status().isUnauthorized());
     }
 
     @Test

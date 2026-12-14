@@ -1,5 +1,6 @@
 package vn.iotstar.controllers;
 
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -9,18 +10,18 @@ import org.springframework.web.bind.annotation.RestController;
 import vn.iotstar.entity.User;
 import vn.iotstar.models.LoginResponse;
 import vn.iotstar.models.LoginUserModel;
+import vn.iotstar.models.RefreshTokenRequest;
 import vn.iotstar.models.RegisterUserModel;
 import vn.iotstar.services.AuthenticationService;
-import vn.iotstar.services.JwtService;
+
+import java.util.Map;
 
 @RequestMapping("/auth")
 @RestController
 public class AuthenticationController {
-    private final JwtService jwtService;
     private final AuthenticationService authenticationService;
 
-    public AuthenticationController(JwtService jwtService, AuthenticationService authenticationService) {
-        this.jwtService = jwtService;
+    public AuthenticationController(AuthenticationService authenticationService) {
         this.authenticationService = authenticationService;
     }
 
@@ -35,12 +36,26 @@ public class AuthenticationController {
     @Transactional
     public ResponseEntity<LoginResponse> authenticate(@RequestBody LoginUserModel loginUser) {
         User authenticatedUser = authenticationService.authenticate(loginUser);
-        String jwtToken = jwtService.generateToken(authenticatedUser);
-
-        LoginResponse loginResponse = new LoginResponse();
-        loginResponse.setToken(jwtToken);
-        loginResponse.setExpiresIn(jwtService.getExpirationTime());
-
+        LoginResponse loginResponse = authenticationService.createAndSaveTokens(authenticatedUser);
         return ResponseEntity.ok(loginResponse);
+    }
+
+    @PostMapping("/refresh-token")
+    public ResponseEntity<LoginResponse> refreshToken(@RequestBody RefreshTokenRequest request) {
+        LoginResponse response = authenticationService.refreshToken(request.getRefreshToken());
+        return ResponseEntity.ok(response);
+    }
+
+    @PostMapping({"/revoke", "/logout"})
+    public ResponseEntity<Map<String, Object>> revokeToken(HttpServletRequest request) {
+        String authHeader = request.getHeader("Authorization");
+        String token = (authHeader != null && authHeader.startsWith("Bearer "))
+                ? authHeader.substring(7)
+                : null;
+        authenticationService.revokeToken(token);
+        return ResponseEntity.ok(Map.of(
+                "status", true,
+                "message", "Token revoked successfully"
+        ));
     }
 }
